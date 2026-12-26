@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Saldatura MIG – giunto a T</title>
+<style>body{font:20px system-ui,sans-serif;background:#14181c;color:#eee;margin:0;padding:24px;max-width:640px}
+button{font:inherit;padding:16px 28px;background:#f08219;border:0;border-radius:8px;color:#14181c;font-weight:700}</style></head>
+<body>
+<h1>Saldatura MIG, giunto a T</h1>
+<ol><li>Punta ferma in un punto: tieni A e inclina la torcia in tutte le direzioni.</li>
+<li>Ugello in verticale, punta in giù: premi A.</li>
+<li>Tocca l’inizio del giunto e premi A, poi la fine e premi A.</li>
+<li>Salda tenendo il grilletto. B rifà il cordone; B per 2 secondi ricalibra.</li></ol>
+<button id="go">Avvia nel visore</button><p id="msg"></p>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+// Valori didattici: modificali secondo la tua WPS
+const STUB=12, STICK=[10,18], WORK=[40,50], TRAVEL=[5,20], SPEED=[25,45]; // mm, gradi, gradi, cm/min
+const V=(x,y,z)=>new THREE.Vector3(x,y,z), UP=V(0,1,0), $=id=>document.getElementById(id);
+
+function solve(A,b){const n=b.length;
+  for(let c=0;c<n;c++){let p=c;for(let r=c+1;r<n;r++)if(Math.abs(A[r][c])>Math.abs(A[p][c]))p=r;
+    [A[c],A[p]]=[A[p],A[c]];[b[c],b[p]]=[b[p],b[c]];if(Math.abs(A[c][c])<1e-6)return null;
+    for(let r=0;r<n;r++)if(r!==c){const f=A[r][c]/A[c][c];for(let k=c;k<n;k++)A[r][k]-=f*A[c][k];b[r]-=f*b[c];}}
+  return b.map((v,i)=>v/A[i][i]);}
+// punto fisso: R*t + x = p
+function pivot(S){const N=[...Array(6)].map(()=>Array(6).fill(0)),y=Array(6).fill(0),rows=[];
+  for(const s of S){const e=new THREE.Matrix4().makeRotationFromQuaternion(s.q).elements,x=s.x.toArray();
+    for(let i=0;i<3;i++){const a=[e[i],e[4+i],e[8+i],0,0,0];a[3+i]=-1;rows.push([a,-x[i]]);
+      for(let j=0;j<6;j++){y[j]+=a[j]*-x[i];for(let k=0;k<6;k++)N[j][k]+=a[j]*a[k];}}}
+  const r=solve(N,y);if(!r)return null;
+  const err=Math.sqrt(rows.reduce((s,[a,v])=>s+(a.reduce((t,c,i)=>t+c*r[i],0)-v)**2,0)/S.length);
+  return {t:V(r[0],r[1],r[2]),err};}
+
+const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
+renderer.setSize(innerWidth,innerHeight);renderer.xr.enabled=true;document.body.appendChild(renderer.domElement);
+renderer.domElement.style.display='none';
+const scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(70,1,0.01,20);
+const ball=(r,c)=>new THREE.Mesh(new THREE.SphereGeometry(r,10,8),new THREE.MeshBasicMaterial({color:c}));
+const tipBall=ball(0.002,0x00ffff),arc=ball(0.006,0xbfe4ff),bead=new THREE.Group();
+const line=new THREE.Line(new THREE.BufferGeometry(),new THREE.LineBasicMaterial({color:0xffe000}));
+const cv=document.createElement('canvas');cv.width=768;cv.height=384;const g=cv.getContext('2d');
+const tex=new THREE.CanvasTexture(cv),panel=new THREE.Mesh(new THREE.PlaneGeometry(0.4,0.2),new THREE.MeshBasicMaterial({map:tex}));
+panel.position.set(0,1.3,-0.6);line.frustumCulled=false;arc.visible=false;scene.add(tipBall,arc,bead,line,panel);
+function show(...t){const s=t.join('|');if(s===show.last)return;show.last=s;
+  g.fillStyle='#14181c';g.fillRect(0,0,768,384);g.fillStyle='#fff';g.font='36px sans-serif';
+  t.forEach((l,i)=>g.fillText(l,24,56+i*56));tex.needsUpdate=true;}
+
+let cal=null;try{cal=JSON.parse(localStorage.getItem('torcia'));}catch{}
+let tOff=cal&&V(...cal.t),axis=cal&&V(...cal.a),A=null,B=null,samples=[],was={},bTime=0,stats,hist=[],last=null,noise,gain;
+const reset=()=>{bead.clear();stats={n:0,stick:0,work:0,travel:0,speed:0,cover:new Set()};hist=[];last=null;};reset();
+
+function sound(){const c=new AudioContext(),buf=c.createBuffer(1,c.sampleRate,c.sampleRate),d=buf.getChannelData(0);
+  for(let i=0;i<d.length;i++)d[i]=(Math.random()*2-1)*(Math.random()<0.02?1:0.12);
+  noise=c.createBufferSource();noise.buffer=buf;noise.loop=true;gain=c.createGain();gain.gain.value=0;
+  noise.connect(gain).connect(c.destination);noise.start();}
+
+function frame(time,f){
+  const src=f&&[...f.session.inputSources].find(s=>s.handedness==='right');
+  const pose=src&&src.gripSpace&&f.getPose(src.gripSpace,renderer.xr.getReferenceSpace());
+  arc.visible=false;if(gain)gain.gain.value=0;
+  if(!pose){show('Controller destro non visto');return renderer.render(scene,camera);}
+  const x=V().copy(pose.transform.position),q=new THREE.Quaternion().copy(pose.transform.orientation);
+  const btn=i=>!!src.gamepad.buttons[i]?.pressed;
+  const trig=btn(0),a=btn(4),b=btn(5),aDown=a&&!was.a,aUp=!a&&was.a;
+  if(b&&!was.b){bTime=time;reset();}
+  if(b&&bTime&&time-bTime>2000){tOff=axis=A=B=null;samples=[];bTime=0;line.geometry.setFromPoints([]);}
+  const tip=tOff?tOff.clone().applyQuaternion(q).add(x):x;tipBall.position.copy(tip);tipBall.visible=!!tOff;
+
+  if(!tOff){
+    if(a&&time-(frame.t||0)>50){samples.push({x,q});frame.t=time;}
+    show('1. Punta ferma, tieni A','e inclina la torcia',`campioni: ${samples.length} (minimo 80)`,frame.msg||'');
+    if(aUp){const r=samples.length>=80&&pivot(samples);
+      if(r&&r.err<0.004){tOff=r.t;frame.msg='';}else frame.msg='Riprova: punta più ferma, più inclinazioni';
+      samples=[];}
+  }else if(!axis){
+    show('2. Ugello verticale,','punta in giù: premi A');
+    if(aDown){axis=V(0,-1,0).applyQuaternion(q.clone().invert());
+      try{localStorage.setItem('torcia',JSON.stringify({t:tOff.toArray(),a:axis.toArray()}));}catch{}}
+  }else if(!B){
+    show(A?'4. Tocca la FINE, premi A':'3. Tocca l’INIZIO, premi A');
+    if(aDown){if(!A)A=tip.clone();else if(tip.distanceTo(A)>0.05){B=tip.clone();
+      line.geometry.setFromPoints([A,B]);panel.position.copy(A).lerp(B,0.5).add(V(0,0.3,0));}}
+  }else{
+    const head=renderer.xr.getCamera().position;panel.lookAt(head);
+    const d=B.clone().sub(A),len=d.length();d.normalize();
+    const s=tip.clone().sub(A).dot(d),on=A.clone().addScaledVector(d,THREE.MathUtils.clamp(s,0,len));
+    const gap=tip.distanceTo(on)*1000,back=axis.clone().applyQuaternion(q).negate();
+    hist.push({t:time,s});while(time-hist[0].t>500)hist.shift();
+    const dt=(time-hist[0].t)/1000,v=dt>0.2?(s-hist[0].s)/dt*6000:0; // cm/min con segno
+    const along=back.dot(d),side=back.clone().addScaledVector(d,-along).addScaledVector(UP,-back.y);
+    const work=THREE.MathUtils.radToDeg(Math.atan2(back.y,side.length()));
+    // positivo = spinta (la torcia punta nel verso di avanzamento)
+    const travel=THREE.MathUtils.radToDeg(Math.asin(THREE.MathUtils.clamp(-along*(Math.sign(v)||1),-1,1)));
+    const val={stick:STUB+gap,work,travel,speed:Math.abs(v)},range={stick:STICK,work:WORK,travel:TRAVEL,speed:SPEED};
+    const ok=k=>val[k]>=range[k][0]&&val[k]<=range[k][1];
+    if(trig&&gap<20&&s>=0&&s<=len){
+      arc.visible=true;arc.position.copy(tip);arc.scale.setScalar(0.6+Math.random()*0.8);if(gain)gain.gain.value=0.3;
+      if(dt>0.2){const dtf=last?time-last:0;stats.n+=dtf;for(const k in val)if(ok(k))stats[k]+=dtf;}
+      last=time;stats.cover.add(Math.floor(s/0.005));
+      if(!bead.children.some(c=>c.position.distanceTo(tip)<0.002)&&bead.children.length<600){
+        const n=Object.keys(val).filter(ok).length,m=ball(0.0035,n===4?0x33dd55:n>=2?0xffaa00:0xee3333);
+        m.position.copy(tip);bead.add(m);}
+    }else last=null;
+    const pc=k=>stats.n?Math.round(100*stats[k]/stats.n):0,row=(n,k,u)=>`${n} ${val[k].toFixed(0)} ${u} ${ok(k)?'✓':'✗'}   ${pc(k)}%`;
+    show(row('Stick-out','stick','mm'),row('Angolo di lavoro','work','°'),row('Inclinazione','travel','°'),
+      row('Velocità','speed','cm/min'),`Giunto coperto ${Math.min(100,Math.round(100*stats.cover.size/Math.ceil(len/0.005)))}%`);
+  }
+  was={a,b};renderer.render(scene,camera);
+}
+$('go').onclick=async()=>{try{
+  const s=await navigator.xr.requestSession('immersive-ar',{requiredFeatures:['local-floor']});
+  sound();renderer.xr.setReferenceSpaceType('local-floor');await renderer.xr.setSession(s);
+  renderer.setAnimationLoop(frame);
+}catch(e){$('msg').textContent='Non si avvia: apri la pagina dal browser del Quest, in https. '+e.message;}};
+</script></body></html>
